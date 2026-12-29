@@ -27,17 +27,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: TypeScript type check
-        run: npx tsc --noEmit
-
-      - name: Build production bundle
-        run: npm run build
+      - name: Prepare offline web copy
+        run: node scripts/prepare-offline.mjs
 
       - name: Package Windows Executable (NSIS Setup)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_TLS_REJECT_UNAUTHORIZED: 0
         run: npx electron-builder --win nsis --publish never
+
+      - name: Smoke test (install, start, uninstall)
+        shell: pwsh
+        run: ./scripts/smoke-test.ps1
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            release/E-Okul-Disiplin-AI-Pro-Setup.exe
+            release/latest.yml
+            smoke.json
+          retention-days: 7
 
       - name: Create GitHub Release and Upload Artifacts
         if: startsWith(github.ref, 'refs/tags/')

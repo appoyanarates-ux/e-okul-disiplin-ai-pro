@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   platform: process.platform,
-  version: '1.1.9',
+  version: require('../package.json').version,
   author: 'Abdullah Yanarateş',
   appName: 'E-Okul Disiplin AI Pro',
 
@@ -47,3 +47,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('update-download-progress', listener);
   },
 });
+
+// İnternetsiz açılış: sitenin kendi service worker'ı son sürümü bu bilgisayarda saklar.
+// Aynı adres altında çalıştığı için kayıtlar ve üyelik aynı kalır, bağlantı gelince hesaba eşitlenir.
+const APP_URL = 'https://www.evrakplus.com/disiplin-cezasi-programi/';
+if (process.isMainFrame && location.href.split(/[?#]/)[0] === APP_URL) {
+  window.addEventListener('load', () => {
+    if (!navigator.serviceWorker) return;
+    navigator.serviceWorker.register(APP_URL + 'sw.js', { scope: APP_URL })
+      .catch((err) => console.warn('Çevrimdışı kopya hazırlanamadı:', err));
+  });
+}

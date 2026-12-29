@@ -1,3 +1,12 @@
+# E-Okul Disiplin AI Pro - Sürüm 1.5.7 (masaüstü)
+
+- İnternet yokken program aynı hesap ve aynı kayıtlarla açılır; girilen kayıtlar bağlantı gelince hesaba eşitlenir.
+- EXE içindeki yedek kopya sitedeki 1.5.7 sürümüne yükseltildi.
+- Geçersiz güvenlik sertifikaları artık kabul edilmez.
+- Güncellemeler yalnızca GitHub'dan indirilir ve yalnızca programın indirdiği kurulum dosyası çalıştırılır.
+
+---
+
 # 🚀 E-Okul Disiplin AI Pro - Sürüm 1.1.9 ve Genel Özellik Kataloğu
 
 **Geliştirici & Tasarımcı:** By Abdullah Yanarateş  

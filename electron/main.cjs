@@ -1,13 +1,9 @@
-// Disable strict TLS check for MEB (Ministry of National Education) and corporate self-signed proxy certificates
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-// Ignore certificate errors for school/corporate networks with custom root certificates
-app.commandLine.appendSwitch('ignore-certificate-errors');
-app.commandLine.appendSwitch('allow-insecure-localhost', 'true');
+// Sertifikalar Windows'un güvenilen sertifika deposuyla doğrulanır. Okul ağının (MEB vb.) kök sertifikası
+// Windows'a kuruluysa bağlantı normal çalışır; geçersiz sertifika kabul edilmez.
 
 // Ensure single instance
 const gotTheLock = app.requestSingleInstanceLock();
@@ -127,7 +123,8 @@ function createWindow() {
     // Canlı Web Öncelikli Hibrit Yükleme:
     // Masaüstü açıldığında doğrudan https://www.evrakplus.com/disiplin-cezasi-programi/ adresini yükler.
     // Böylece cPanel'de yaptığınız TÜM güncellemeler masaüstüne ANINDA yansır.
-    // İnternet kesilirse veya ulaşılamazsa otomatik olarak yerel dist/index.html'e geçer.
+    // İnternet yoksa sitenin service worker'ı (sw.js, preload.cjs kaydeder) son açılan sürümü aynı hesap ve
+    // aynı kayıtlarla açar. O da yoksa (hiç çevrimiçi açılmamışsa) yerel dist/index.html'e geçer.
     const indexPath = path.join(__dirname, '../dist/index.html');
     let hasFallbackRun = false;
 
@@ -142,12 +139,14 @@ function createWindow() {
 
     mainWindow.loadURL(REMOTE_WEB_URL, {
       extraHeaders: 'pragma: no-cache\ncache-control: no-cache\n'
-    }).catch(() => {
+    }).catch((err) => {
+      // ERR_ABORTED (-3): sayfa kendi içinde yön değiştirdi; bağlantı hatası değildir.
+      if (err && err.errno === -3) return;
       fallbackToLocal();
     });
 
-    mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
-      if (validatedURL.startsWith(REMOTE_WEB_URL)) {
+    mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3 && validatedURL.startsWith(REMOTE_WEB_URL)) {
         fallbackToLocal();
       }
     });
@@ -463,88 +462,46 @@ ipcMain.handle('open-external-url', async (event, url) => {
   }
 });
 
-// Helper for download streaming with redirect support and self-signed cert handling (MEB / school networks)
-function downloadFileWithProgress(fileUrl, targetPath, onProgress, isApiAsset = false) {
-  const https = require('https');
-  const http = require('http');
+// Güncelleme yalnızca GitHub'dan ve doğrulanmış HTTPS ile indirilir (Chromium ağ katmanı: Windows sertifika deposu ve vekil sunucu ayarları).
+const UPDATE_HOSTS = ['github.com', 'api.github.com'];
+let downloadedInstaller = null;
 
-  return new Promise((resolve, reject) => {
-    const isHttps = fileUrl.startsWith('https');
-    const protocol = isHttps ? https : http;
-    const httpsAgent = isHttps ? new https.Agent({ rejectUnauthorized: false }) : undefined;
-
-    const headers = {
-      'User-Agent': 'E-Okul-Disiplin-AI-Pro-Updater'
-    };
-
-    if (isApiAsset || fileUrl.includes('api.github.com/repos/')) {
-      headers['Accept'] = 'application/octet-stream';
-    }
-
-    const requestOptions = {
-      agent: httpsAgent,
-      rejectUnauthorized: false,
-      headers
-    };
-
-    const request = protocol.get(fileUrl, requestOptions, (res) => {
-      // Follow HTTP redirects (GitHub releases redirect to Azure Blob / AWS S3 storage)
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return downloadFileWithProgress(res.headers.location, targetPath, onProgress, false)
-          .then(resolve)
-          .catch(reject);
-      }
-
-      if (res.statusCode !== 200) {
-        return reject(new Error(`İndirme başarısız: HTTP ${res.statusCode}`));
-      }
-
-      const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
-      let downloadedBytes = 0;
-      let lastReportTime = Date.now();
-      let lastDownloaded = 0;
-
-      const fileStream = fs.createWriteStream(targetPath);
-
-      res.on('data', (chunk) => {
-        downloadedBytes += chunk.length;
-        const now = Date.now();
-        if (now - lastReportTime > 200 || downloadedBytes === totalBytes) {
-          const delta = downloadedBytes - lastDownloaded;
-          const timeDelta = (now - lastReportTime) / 1000;
-          const speed = timeDelta > 0 ? delta / timeDelta : 0;
-          const percent = totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 100) : 0;
-
-          onProgress({
-            percent,
-            transferred: downloadedBytes,
-            total: totalBytes,
-            speed
-          });
-
-          lastReportTime = now;
-          lastDownloaded = downloadedBytes;
-        }
-      });
-
-      res.pipe(fileStream);
-
-      fileStream.on('finish', () => {
-        fileStream.close();
-        resolve(targetPath);
-      });
-
-      fileStream.on('error', (err) => {
-        fs.unlink(targetPath, () => {});
-        reject(err);
-      });
-    });
-
-    request.on('error', (err) => {
-      fs.unlink(targetPath, () => {});
-      reject(err);
-    });
+async function downloadFileWithProgress(fileUrl, targetPath, onProgress) {
+  const parsed = new URL(fileUrl);
+  if (parsed.protocol !== 'https:' || !UPDATE_HOSTS.includes(parsed.hostname)) {
+    throw new Error('Güncelleme adresi güvenilir değil.');
+  }
+  const res = await net.fetch(fileUrl, {
+    headers: { 'Accept': 'application/octet-stream', 'User-Agent': 'E-Okul-Disiplin-AI-Pro-Updater' }
   });
+  if (!res.ok || !res.body) throw new Error(`İndirme başarısız: HTTP ${res.status}`);
+
+  const total = parseInt(res.headers.get('content-length') || '0', 10);
+  let transferred = 0, lastTime = Date.now(), lastBytes = 0;
+  const file = await fs.promises.open(targetPath, 'w');
+  try {
+    for await (const chunk of res.body) {
+      await file.writeFile(chunk);
+      transferred += chunk.length;
+      const now = Date.now();
+      if (now - lastTime > 200 || transferred === total) {
+        const seconds = (now - lastTime) / 1000;
+        onProgress({
+          percent: total > 0 ? Math.round((transferred / total) * 100) : 0,
+          transferred, total,
+          speed: seconds > 0 ? (transferred - lastBytes) / seconds : 0
+        });
+        lastTime = now; lastBytes = transferred;
+      }
+    }
+    if (total > 0 && transferred !== total) throw new Error('İndirme yarım kaldı.');
+  } catch (err) {
+    await file.close().catch(() => {});
+    fs.unlink(targetPath, () => {});
+    throw err;
+  }
+  await file.close();
+  return targetPath;
 }
 
 // IPC: Download Update with automatic API fallback
@@ -561,6 +518,7 @@ ipcMain.handle('download-update', async (event, { url, assetUrl, filename }) => 
           mainWindow.webContents.send('update-download-progress', progress);
         }
       });
+      downloadedInstaller = targetPath;
       return { success: true, filePath: targetPath };
     } catch (primaryErr) {
       console.warn('Primary update download URL failed, attempting API asset fallback:', primaryErr.message);
@@ -570,8 +528,9 @@ ipcMain.handle('download-update', async (event, { url, assetUrl, filename }) => 
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('update-download-progress', progress);
           }
-        }, true);
-        return { success: true, filePath: targetPath };
+        });
+        downloadedInstaller = targetPath;
+      return { success: true, filePath: targetPath };
       }
       throw primaryErr;
     }
@@ -585,7 +544,7 @@ ipcMain.handle('download-update', async (event, { url, assetUrl, filename }) => 
 ipcMain.handle('quit-and-install', async (event, filePath) => {
   try {
     const { spawn } = require('child_process');
-    if (!fs.existsSync(filePath)) {
+    if (!filePath || filePath !== downloadedInstaller || !fs.existsSync(filePath)) {
       return { success: false, error: 'Kurulum dosyası bulunamadı.' };
     }
 
@@ -619,10 +578,4 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
   }
-});
-
-// Trust self-signed certificates from MEB / school enterprise proxies
-app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
-  event.preventDefault();
-  callback(true);
 });
