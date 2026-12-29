@@ -1,5 +1,7 @@
 # E-Okul Disiplin AI Pro - Sürüm 1.5.7 (masaüstü)
 
+> **ÖNEMLİ - Güncellemeden önce yedek alın:** Eski sürümde internet yokken kayıt girdiyseniz bu kayıtlar EvrakPlus hesabınıza ulaşmamış olabilir. Önce interneti kesip eski programı açın, kayıtlarınız oradaysa JSON yedeğini indirin, sonra güncelleyin.
+
 - İnternet yokken program aynı hesap ve aynı kayıtlarla açılır; girilen kayıtlar bağlantı gelince hesaba eşitlenir.
 - EXE içindeki yedek kopya sitedeki 1.5.7 sürümüne yükseltildi.
 - Geçersiz güvenlik sertifikaları artık kabul edilmez.
